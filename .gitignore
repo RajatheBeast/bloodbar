@@ -1,0 +1,7 @@
+/telemetry
+/Telemetry.app/
+/dist/
+/AppIcon.iconset/
+/target/
+.blood/
+.DS_Store

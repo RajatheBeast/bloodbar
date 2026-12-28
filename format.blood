@@ -1,0 +1,205 @@
+namespace telemetry
+
+priv fn format_tenths(whole: u64, tenths: u64) -> str {
+    "$whole.$tenths"
+}
+
+priv fn format_hundredths(whole: u64, hundredths: u64) -> str {
+    if hundredths < 10 {
+        "$whole.0$hundredths"
+    } else {
+        "$whole.$hundredths"
+    }
+}
+
+/// Format bytes cleanly like macOS Activity Monitor ("11.51 GB", "512 MB", "Zero KB").
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes == 0 {
+        return "Zero KB"
+    }
+    let gib: u64 = 1024 * 1024 * 1024
+    let mib: u64 = 1024 * 1024
+    if bytes >= gib {
+        let scaled = (bytes * 100 + gib / 2) / gib
+        let whole = scaled / 100
+        let frac = scaled % 100
+        "${format_hundredths(whole, frac)} GB"
+    } else if bytes >= mib {
+        let mb = (bytes + mib / 2) / mib
+        "$mb MB"
+    } else {
+        let kb = (bytes + 512) / 1024
+        if kb == 0 { "1 KB" } else { "$kb KB" }
+    }
+}
+
+/// Format total RAM cleanly (e.g. "16 GB").
+pub fn format_ram_total(bytes: u64) -> str {
+    let gib: u64 = 1024 * 1024 * 1024
+    if bytes >= gib && bytes % gib == 0 {
+        let gb = bytes / gib
+        "$gb GB"
+    } else {
+        format_bytes(bytes)
+    }
+}
+
+/// Format network throughput with units (e.g. "1.4 MB/s", "84 KB/s", "0 B/s").
+pub fn format_rate_full(bps: u64) -> str {
+    let mib: u64 = 1024 * 1024
+    let kib: u64 = 1024
+    if bps >= mib {
+        let scaled = (bps * 10 + mib / 2) / mib
+        let whole = scaled / 10
+        let frac = scaled % 10
+        "${format_tenths(whole, frac)} MB/s"
+    } else if bps >= kib {
+        let kb = (bps + kib / 2) / kib
+        "$kb KB/s"
+    } else {
+        "$bps B/s"
+    }
+}
+
+/// Format uptime cleanly (e.g. "Up for 10d 23h", "Up for 3h 12m", "Up for 45m").
+pub fn format_uptime_label(secs: u64) -> str {
+    let mins_total = secs / 60
+    let days = mins_total / 1440
+    let hours = (mins_total % 1440) / 60
+    let mins = mins_total % 60
+    if days > 0 {
+        "Up for ${days}d ${hours}h"
+    } else if hours > 0 {
+        "Up for ${hours}h ${mins}m"
+    } else {
+        "Up for ${mins}m"
+    }
+}
+
+/// Format battery power in Watts with sign (e.g. "-8.4 W" draining, "+31.2 W" charging).
+pub fn format_watts(power_mw: i64) -> str {
+    if power_mw == 0 {
+        return "0.0 W"
+    }
+    let sign = if power_mw < 0 { "-" } else { "+" }
+    let abs_mw: u64 = if power_mw < 0 {
+        (0 - power_mw).to_u64()
+    } else {
+        power_mw.to_u64()
+    }
+    let tenths_total = (abs_mw + 50) / 100
+    let whole = tenths_total / 10
+    let frac = tenths_total % 10
+    "${sign}${format_tenths(whole, frac)} W"
+}
+
+/// Format estimated battery time in minutes (e.g. "5h 12m", "48m").
+pub fn format_battery_time(mins: i32) -> str {
+    if mins <= 0 {
+        return "--"
+    }
+    let m = mins.to_u64()
+    let hours = m / 60
+    let rem = m % 60
+    if hours > 0 {
+        "${hours}h ${rem}m"
+    } else {
+        "${rem}m"
+    }
+}
+
+pub fn format_pressure_label(pressure: u32) -> str {
+    if pressure == PRESSURE_HIGH {
+        "High"
+    } else if pressure == PRESSURE_MODERATE {
+        "Moderate"
+    } else {
+        "Normal"
+    }
+}
+
+/// Format structured key=value lines consumed by the Cocoa popover labels.
+/// Keeps all text formatting in Blood so UI rendering stays trivial.
+pub fn format_ui_labels(s: Snapshot) -> str {
+    let lines: Vec<str> = []
+
+    lines.push("cpu=${s.cpu_percent}%")
+    if s.gpu_percent >= 0 {
+        lines.push("gpu=${s.gpu_percent}%")
+    } else {
+        lines.push("gpu=--")
+    }
+
+    lines.push("mem_pressure=${format_pressure_label(s.mem_pressure)}")
+    lines.push("mem_ratio=${format_bytes(s.mem_used_bytes)} / ${format_ram_total(s.mem_total_bytes)}")
+    lines.push("mem_compressed=${format_bytes(s.mem_compressed_bytes)}")
+    lines.push("mem_cached=${format_bytes(s.mem_cached_bytes)}")
+    lines.push("mem_swap=${format_bytes(s.mem_swap_used_bytes)}")
+
+    lines.push("net_down=${format_rate_full(s.net_down_bps)}")
+    lines.push("net_up=${format_rate_full(s.net_up_bps)}")
+    lines.push("uptime=${format_uptime_label(s.uptime_secs)}")
+
+    if !s.has_battery {
+        lines.push("bat_pct=AC")
+        lines.push("bat_state=Desktop Power")
+        lines.push("bat_power=0.0 W")
+        lines.push("bat_eta=Plugged In")
+    } else {
+        let pct = if s.battery_percent >= 0 { "${s.battery_percent}%" } else { "--" }
+        let state = if s.battery_charging {
+            "Charging"
+        } else if s.battery_plugged {
+            "Plugged In"
+        } else {
+            "On Battery"
+        }
+        lines.push("bat_pct=$pct")
+        lines.push("bat_state=$state")
+        lines.push("bat_power=${format_watts(s.battery_power_mw)}")
+
+        if s.battery_time_mins > 0 {
+            let suffix = if s.battery_charging { "until full" } else { "left" }
+            lines.push("bat_eta=${format_battery_time(s.battery_time_mins)} $suffix")
+        } else if s.battery_plugged && !s.battery_charging && s.battery_percent >= 99 {
+            lines.push("bat_eta=Fully Charged")
+        } else {
+            lines.push("bat_eta=Calculating...")
+        }
+    }
+
+    lines.push("version=$APP_VERSION")
+    std.text.join(lines, "\n")
+}
+
+/// Human-readable CLI snapshot output for `bloodbar --once`.
+pub fn format_cli_summary(s: Snapshot) -> str {
+    let lines: Vec<str> = []
+    lines.push("Telemetry v$APP_VERSION")
+    lines.push("CPU Usage:        ${s.cpu_percent}%")
+    if s.gpu_percent >= 0 {
+        lines.push("GPU Usage:        ${s.gpu_percent}%")
+    } else {
+        lines.push("GPU Usage:        Unavailable")
+    }
+    lines.push("Memory:           ${format_bytes(s.mem_used_bytes)} / ${format_ram_total(s.mem_total_bytes)} (${format_pressure_label(s.mem_pressure)})")
+    lines.push("  Compressed:     ${format_bytes(s.mem_compressed_bytes)}")
+    lines.push("  Cached files:   ${format_bytes(s.mem_cached_bytes)}")
+    lines.push("  Swap used:      ${format_bytes(s.mem_swap_used_bytes)}")
+    lines.push("Internet:         ↓ ${format_rate_full(s.net_down_bps)}   ↑ ${format_rate_full(s.net_up_bps)}")
+    if !s.has_battery {
+        lines.push("Battery:          Desktop / AC Power")
+    } else {
+        let pct = if s.battery_percent >= 0 { "${s.battery_percent}%" } else { "Unknown" }
+        let state = if s.battery_charging { "Charging" } else if s.battery_plugged { "Plugged In" } else { "On Battery" }
+        lines.push("Battery:          $pct ($state) · ${format_watts(s.battery_power_mw)}")
+        if s.battery_time_mins > 0 {
+            let suffix = if s.battery_charging { "until full" } else { "remaining" }
+            lines.push("Estimated Time:   ${format_battery_time(s.battery_time_mins)} $suffix")
+        } else {
+            lines.push("Estimated Time:   Calculating...")
+        }
+    }
+    lines.push("Uptime:           ${format_uptime_label(s.uptime_secs)}")
+    std.text.join(lines, "\n")
+}

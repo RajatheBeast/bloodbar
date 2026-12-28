@@ -1,0 +1,62 @@
+namespace telemetry
+
+extern service MacBridge {
+    fn read_sample(mut out: RawSample) -> i32 = "telemetry_read_sample"
+    fn sleep_ms(ms: u32) = "telemetry_sleep_ms"
+    fn run_menubar(interval_secs: f64) -> i32 = "telemetry_run_menubar"
+}
+
+priv fn copy_str_into(text: str, mut dst: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let limit = if bytes.len() < dst.len() { bytes.len() } else { dst.len() }
+    for i in 0..limit {
+        dst[i] = bytes[i]
+    }
+    limit
+}
+
+/// Called by the native macOS Cocoa timer on every refresh tick.
+@export("telemetry_tick")
+pub fn tick(
+    mut sampler: Sampler,
+    raw: RawSample,
+    mut out_metrics: UiMetrics,
+    mut labels_buf: [u8],
+    mut out_labels_len: u64,
+) -> i32 {
+    let snap = sampler.update(raw)
+    fill_ui_metrics(snap, mut out_metrics)
+    let labels = format_ui_labels(snap)
+    out_labels_len = copy_str_into(labels, mut labels_buf)
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { MacBridge } {
+        let args = std.os.args()
+        let once = false
+
+        for arg in args {
+            if arg == "--once" {
+                once = true
+            }
+        }
+
+        if once {
+            let sampler = Sampler.new()
+            let raw1 = RawSample {}
+            let _rc1 = MacBridge.read_sample(mut raw1)
+            let _baseline = sampler.update(raw1)
+            MacBridge.sleep_ms(500)
+            let raw2 = RawSample {}
+            let _rc2 = MacBridge.read_sample(mut raw2)
+            let snap = sampler.update(raw2)
+            let summary = format_cli_summary(snap)
+            std.sys.Stdio.write_out("$summary\n")?
+            return 0
+        }
+
+        let rc = MacBridge.run_menubar(2.0)
+        if rc == 0 { 0 } else { 1 }
+    }
+}
